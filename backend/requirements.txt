@@ -1,2 +1,7 @@
 Django>=5.0,<6.0
 djangorestframework>=3.15
+gunicorn
+psycopg[binary]
+dj-database-url
+whitenoise
+django-cors-headers
