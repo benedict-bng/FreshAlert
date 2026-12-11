@@ -24,6 +24,17 @@ python manage.py runserver
 
 API runs at http://127.0.0.1:8000/api/ (admin at /admin/ if you create a superuser with `python manage.py createsuperuser`).
 
+### M-Pesa checkout (sandbox)
+
+After a customer enters their Kenyan M-Pesa phone number and selects **Pay with M-Pesa**, the backend requests an STK Push. The customer should check that phone and enter their M-Pesa PIN to approve the payment. The checkout is sandbox-only and requires Daraja sandbox credentials; set these environment variables before starting Django:
+
+- `MPESA_CONSUMER_KEY`
+- `MPESA_CONSUMER_SECRET`
+- `MPESA_PASSKEY`
+- `MPESA_CALLBACK_URL` — a publicly reachable HTTPS URL ending in `/api/payments/callback/` (localhost alone cannot receive Daraja callbacks)
+
+The sandbox shortcode defaults to `174379`. Use a Daraja sandbox test number. Sandbox mode does not send prompts for live payments; production payments require production Daraja credentials and a separately configured production integration.
+
 ### 2. Frontend (terminal 2)
 
 ```bash

@@ -9,6 +9,7 @@ import ExpiryAlerts from "./pages/ExpiryAlerts.jsx";
 import Actions from "./pages/Actions.jsx";
 import Reports from "./pages/Reports.jsx";
 import Settings from "./pages/Settings.jsx";
+import Checkout from "./pages/Checkout.jsx";
 
 function ProtectedLayout() {
   if (!getToken()) return <Navigate to="/login" replace />;
@@ -34,6 +35,7 @@ export default function App() {
         <Route path="/actions" element={<Actions />} />
         <Route path="/reports" element={<Reports />} />
         <Route path="/settings" element={<Settings />} />
+        <Route path="/checkout" element={<Checkout />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

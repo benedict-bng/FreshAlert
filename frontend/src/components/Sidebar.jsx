@@ -7,6 +7,7 @@ const LINKS = [
   { to: "/add-stock", label: "Add Stock" },
   { to: "/alerts", label: "Expiry Alerts" },
   { to: "/actions", label: "Actions & Waste" },
+  { to: "/checkout", label: "Discounted Checkout" },
   { to: "/reports", label: "Reports" },
   { to: "/settings", label: "Settings" },
 ];

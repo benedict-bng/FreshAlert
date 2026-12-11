@@ -123,3 +123,65 @@ class StockAction(models.Model):
     @property
     def cost_value(self):
         return self.quantity * self.batch.cost_per_unit
+
+
+class MpesaPayment(models.Model):
+    PENDING = "PENDING"
+    SUCCESSFUL = "SUCCESSFUL"
+    FAILED = "FAILED"
+
+    STATUS_CHOICES = [
+        (PENDING, "Pending"),
+        (SUCCESSFUL, "Successful"),
+        (FAILED, "Failed"),
+    ]
+
+    stock_batch = models.ForeignKey(
+        StockBatch,
+        on_delete=models.PROTECT,
+        related_name="mpesa_payments",
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="mpesa_payments",
+    )
+    customer_phone = models.CharField(max_length=15)
+    quantity = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    unit_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    total_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    merchant_request_id = models.CharField(max_length=100, null=True, blank=True, unique=True)
+    checkout_request_id = models.CharField(max_length=100, null=True, blank=True, unique=True)
+    mpesa_receipt_number = models.CharField(max_length=50, null=True, blank=True, unique=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=PENDING)
+    result_code = models.IntegerField(null=True, blank=True)
+    result_description = models.CharField(max_length=255, blank=True)
+    transaction_date = models.DateTimeField(null=True, blank=True)
+    stock_deducted = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(quantity__gte=1),
+                name="mpesa_payment_quantity_positive",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(unit_price__gte=Decimal("0.01")),
+                name="mpesa_payment_unit_price_positive",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(total_amount__gte=Decimal("0.01")),
+                name="mpesa_payment_total_positive",
+            ),
+        ]

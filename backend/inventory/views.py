@@ -1,7 +1,9 @@
 from collections import defaultdict
 from datetime import timedelta
+from decimal import Decimal, InvalidOperation
 
 from django.contrib.auth import authenticate
+from django.db import transaction
 from django.db.models import ProtectedError, Q
 from django.utils import timezone
 from rest_framework import status as http
@@ -14,13 +16,18 @@ from rest_framework.views import APIView
 
 from .expiry import AT_RISK_STATUSES, EXPIRED, SAFE, SOON, TODAY
 from .models import Category, Product, ShopSettings, StockAction, StockBatch
+from .models import MpesaPayment
+from .mpesa import DarajaError, initiate_stk_push, normalize_phone_number, parse_stk_callback
 from .serializers import (
     CategorySerializer,
     ProductSerializer,
     ShopSettingsSerializer,
     StockActionSerializer,
     StockBatchSerializer,
+    MpesaPaymentInitiateSerializer,
+    MpesaPaymentSerializer,
 )
+from .services import ActionError, record_action
 
 
 def money(value):
@@ -265,3 +272,316 @@ class ReportsView(APIView):
                 for name, count in sorted(category_expiry.items(), key=lambda kv: -kv[1])
             ],
         })
+
+
+# ---------------------------------------------------------------- M-Pesa sandbox payments
+
+class MpesaPaymentInitiateView(APIView):
+    def post(self, request):
+        serializer = MpesaPaymentInitiateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        batch_id = serializer.validated_data["stock_batch_id"]
+        quantity = serializer.validated_data["quantity"]
+
+        try:
+            phone = normalize_phone_number(serializer.validated_data["customer_phone"])
+        except DarajaError as exc:
+            return Response({"customer_phone": [str(exc)]}, status=http.HTTP_400_BAD_REQUEST)
+
+        with transaction.atomic():
+            batch = StockBatch.objects.select_for_update().select_related("product").filter(
+                pk=batch_id,
+                quantity_remaining__gt=0,
+            ).first()
+            if not batch:
+                return Response(
+                    {"detail": "The stock batch was not found or has no stock remaining."},
+                    status=http.HTTP_404_NOT_FOUND,
+                )
+            if quantity > batch.quantity_remaining:
+                return Response(
+                    {"quantity": [f"Only {batch.quantity_remaining} unit(s) are available."]},
+                    status=http.HTTP_400_BAD_REQUEST,
+                )
+
+            unit_price = Decimal(batch.selling_price).quantize(Decimal("0.01"))
+            discount = StockAction.objects.filter(
+                batch=batch,
+                action_type=StockAction.DISCOUNTED,
+                new_price=unit_price,
+            ).order_by("-created_at", "-id").first()
+            if not discount:
+                return Response(
+                    {"detail": "Only batches with an active discounted price can be purchased."},
+                    status=http.HTTP_400_BAD_REQUEST,
+                )
+            total_amount = (unit_price * quantity).quantize(Decimal("0.01"))
+            if total_amount != total_amount.to_integral_value():
+                return Response(
+                    {"detail": "The sandbox STK Push requires a whole-KSh total amount."},
+                    status=http.HTTP_400_BAD_REQUEST,
+                )
+
+            payment = MpesaPayment.objects.create(
+                stock_batch=batch,
+                product=batch.product,
+                customer_phone=phone,
+                quantity=quantity,
+                unit_price=unit_price,
+                total_amount=total_amount,
+            )
+
+        try:
+            daraja_response = initiate_stk_push(
+                phone_number=phone,
+                amount=int(total_amount),
+                account_reference=f"FA-{batch.id}",
+                transaction_desc="FreshAlert purchase",
+            )
+        except DarajaError as exc:
+            payment.status = MpesaPayment.FAILED
+            payment.result_description = str(exc)
+            payment.save(update_fields=["status", "result_description", "updated_at"])
+            return Response(
+                {"detail": str(exc)},
+                status=http.HTTP_502_BAD_GATEWAY,
+            )
+
+        response_code = str(daraja_response.get("ResponseCode", ""))
+        merchant_request_id = daraja_response.get("MerchantRequestID")
+        checkout_request_id = daraja_response.get("CheckoutRequestID")
+
+        if response_code != "0" or not merchant_request_id or not checkout_request_id:
+            payment.status = MpesaPayment.FAILED
+            payment.result_code = int(response_code) if response_code.isdigit() else None
+            payment.result_description = (
+                daraja_response.get("ResponseDescription")
+                or daraja_response.get("errorMessage")
+                or "Daraja rejected the STK Push request."
+            )
+            payment.save(
+                update_fields=[
+                    "status",
+                    "result_code",
+                    "result_description",
+                    "updated_at",
+                ]
+            )
+            return Response(
+                {"detail": payment.result_description},
+                status=http.HTTP_400_BAD_REQUEST,
+            )
+
+        payment.merchant_request_id = merchant_request_id
+        payment.checkout_request_id = checkout_request_id
+        payment.result_code = 0
+        payment.result_description = daraja_response.get(
+            "ResponseDescription",
+            "STK Push request accepted.",
+        )
+        payment.save(
+            update_fields=[
+                "merchant_request_id",
+                "checkout_request_id",
+                "result_code",
+                "result_description",
+                "updated_at",
+            ]
+        )
+
+        return Response(
+            {
+                "payment": MpesaPaymentSerializer(payment).data,
+                "customer_message": daraja_response.get(
+                    "CustomerMessage",
+                    "Check your phone for the M-Pesa prompt.",
+                ),
+                "sandbox": True,
+            },
+            status=http.HTTP_201_CREATED,
+        )
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def mpesa_callback(request):
+    parsed = parse_stk_callback(request.data)
+    checkout_request_id = parsed["checkout_request_id"]
+    merchant_request_id = parsed["merchant_request_id"]
+
+    if not checkout_request_id and not merchant_request_id:
+        return Response(
+            {"ResultCode": 1, "ResultDesc": "Missing transaction reference."},
+            status=http.HTTP_400_BAD_REQUEST,
+        )
+
+    with transaction.atomic():
+        payment = None
+        if checkout_request_id:
+            payment = MpesaPayment.objects.select_for_update().filter(
+                checkout_request_id=checkout_request_id
+            ).first()
+        if not payment and merchant_request_id:
+            payment = MpesaPayment.objects.select_for_update().filter(
+                merchant_request_id=merchant_request_id
+            ).first()
+
+        if not payment:
+            return Response(
+                {"ResultCode": 1, "ResultDesc": "Unknown transaction."},
+                status=http.HTTP_404_NOT_FOUND,
+            )
+
+        if payment.status != MpesaPayment.PENDING:
+            return Response(
+                {"ResultCode": 0, "ResultDesc": "Callback already processed."},
+                status=http.HTTP_200_OK,
+            )
+
+        payment.merchant_request_id = (
+            parsed["merchant_request_id"] or payment.merchant_request_id
+        )
+        payment.checkout_request_id = (
+            parsed["checkout_request_id"] or payment.checkout_request_id
+        )
+        payment.result_code = parsed["result_code"]
+        payment.result_description = parsed["result_description"]
+        payment.transaction_date = parsed["transaction_date"]
+
+        if parsed["successful"]:
+            payment.mpesa_receipt_number = parsed["mpesa_receipt_number"]
+
+            callback_amount = parsed["callback_amount"]
+            try:
+                callback_amount = Decimal(str(callback_amount)).quantize(Decimal("0.01"))
+            except (TypeError, ValueError, InvalidOperation):
+                callback_amount = None
+
+            receipt_conflict = (
+                parsed["mpesa_receipt_number"]
+                and MpesaPayment.objects.filter(
+                    mpesa_receipt_number=parsed["mpesa_receipt_number"]
+                ).exclude(pk=payment.pk).exists()
+            )
+            callback_invalid = (
+                callback_amount != Decimal(payment.total_amount).quantize(Decimal("0.01"))
+                or not parsed["mpesa_receipt_number"]
+                or receipt_conflict
+            )
+            if callback_invalid:
+                payment.status = MpesaPayment.FAILED
+                if not parsed["mpesa_receipt_number"]:
+                    payment.result_description = "Successful callback did not include an M-Pesa receipt number."
+                elif callback_amount != Decimal(payment.total_amount).quantize(Decimal("0.01")):
+                    payment.result_description = "Callback amount did not match the recorded payment amount."
+                else:
+                    payment.result_description = "M-Pesa receipt number was already used by another payment."
+                payment.save(
+                    update_fields=[
+                        "merchant_request_id",
+                        "checkout_request_id",
+                        "mpesa_receipt_number",
+                        "result_code",
+                        "result_description",
+                        "transaction_date",
+                        "status",
+                        "updated_at",
+                    ]
+                )
+                return Response(
+                    {"ResultCode": 0, "ResultDesc": "Callback validation failed."},
+                    status=http.HTTP_200_OK,
+                )
+
+            batch = StockBatch.objects.select_for_update().select_related("product").get(
+                pk=payment.stock_batch_id
+            )
+
+            if payment.stock_deducted:
+                return Response(
+                    {"ResultCode": 0, "ResultDesc": "Callback already processed."},
+                    status=http.HTTP_200_OK,
+                )
+            if payment.quantity > batch.quantity_remaining:
+                payment.status = MpesaPayment.FAILED
+                payment.result_description = (
+                    "Payment succeeded, but insufficient stock remained to fulfil the purchase."
+                )
+                payment.save(
+                    update_fields=[
+                        "merchant_request_id",
+                        "checkout_request_id",
+                        "mpesa_receipt_number",
+                        "result_code",
+                        "result_description",
+                        "transaction_date",
+                        "status",
+                        "updated_at",
+                    ]
+                )
+                return Response(
+                    {"ResultCode": 0, "ResultDesc": "Payment recorded; stock unavailable."},
+                    status=http.HTTP_200_OK,
+                )
+
+            try:
+                record_action(
+                    batch=batch,
+                    action_type=StockAction.SOLD,
+                    quantity=payment.quantity,
+                    notes=f"M-Pesa sandbox sale {payment.mpesa_receipt_number or payment.checkout_request_id}",
+                )
+            except ActionError as exc:
+                payment.status = MpesaPayment.FAILED
+                payment.result_description = str(exc)
+                payment.save(
+                    update_fields=[
+                        "merchant_request_id",
+                        "checkout_request_id",
+                        "mpesa_receipt_number",
+                        "result_code",
+                        "result_description",
+                        "transaction_date",
+                        "status",
+                        "updated_at",
+                    ]
+                )
+                return Response(
+                    {"ResultCode": 0, "ResultDesc": "Payment recorded; stock action failed."},
+                    status=http.HTTP_200_OK,
+                )
+
+            payment.stock_deducted = True
+            payment.status = MpesaPayment.SUCCESSFUL
+        else:
+            payment.status = MpesaPayment.FAILED
+
+        payment.save(
+            update_fields=[
+                "merchant_request_id",
+                "checkout_request_id",
+                "result_code",
+                "result_description",
+                "transaction_date",
+                "status",
+                "mpesa_receipt_number",
+                "stock_deducted",
+                "updated_at",
+            ]
+        )
+
+    return Response(
+        {"ResultCode": 0, "ResultDesc": "Callback accepted."},
+        status=http.HTTP_200_OK,
+    )
+
+
+class MpesaPaymentStatusView(APIView):
+    def get(self, request, payment_id):
+        payment = MpesaPayment.objects.filter(pk=payment_id).first()
+        if not payment:
+            return Response(
+                {"detail": "Payment not found."},
+                status=http.HTTP_404_NOT_FOUND,
+            )
+        return Response(MpesaPaymentSerializer(payment).data)

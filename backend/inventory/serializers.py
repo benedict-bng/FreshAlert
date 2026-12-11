@@ -1,7 +1,7 @@
 from rest_framework import serializers
 
 from .expiry import DEFAULT_WARNING_DAYS
-from .models import Category, Product, ShopSettings, StockAction, StockBatch
+from .models import Category, MpesaPayment, Product, ShopSettings, StockAction, StockBatch
 from .services import ActionError, record_action
 
 
@@ -142,3 +142,39 @@ class StockActionSerializer(serializers.ModelSerializer):
             )
         except ActionError as exc:
             raise serializers.ValidationError({"detail": str(exc)})
+
+
+class MpesaPaymentInitiateSerializer(serializers.Serializer):
+    stock_batch_id = serializers.IntegerField(min_value=1)
+    quantity = serializers.IntegerField(min_value=1)
+    customer_phone = serializers.CharField(max_length=15)
+
+
+class MpesaPaymentSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    batch_number = serializers.CharField(source="stock_batch.batch_number", read_only=True)
+
+    class Meta:
+        model = MpesaPayment
+        fields = [
+            "id",
+            "product",
+            "product_name",
+            "stock_batch",
+            "batch_number",
+            "customer_phone",
+            "quantity",
+            "unit_price",
+            "total_amount",
+            "merchant_request_id",
+            "checkout_request_id",
+            "mpesa_receipt_number",
+            "status",
+            "result_code",
+            "result_description",
+            "transaction_date",
+            "stock_deducted",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields

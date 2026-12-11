@@ -12,6 +12,9 @@ router.register("actions", views.StockActionViewSet)
 urlpatterns = [
     path("auth/login/", views.login),
     path("auth/me/", views.me),
+    path("payments/initiate/", views.MpesaPaymentInitiateView.as_view()),
+    path("payments/callback/", views.mpesa_callback),
+    path("payments/<int:payment_id>/", views.MpesaPaymentStatusView.as_view()),
     path("settings/", views.SettingsView.as_view()),
     path("alerts/", views.AlertsView.as_view()),
     path("dashboard/", views.DashboardView.as_view()),
