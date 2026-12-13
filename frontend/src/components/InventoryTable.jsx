@@ -1,7 +1,7 @@
 import StatusBadge from "./StatusBadge.jsx";
 import { daysLabel, formatDate, ksh } from "../utils.js";
 
-export default function InventoryTable({ batches }) {
+export default function InventoryTable({ batches, onEdit }) {
   if (!batches.length) return <p className="empty">No stock batches match your search.</p>;
   return (
     <div className="table-wrap">
@@ -16,6 +16,7 @@ export default function InventoryTable({ batches }) {
             <th className="num">Price</th>
             <th>Expiry</th>
             <th>Status</th>
+            <th>Actions</th>
           </tr>
         </thead>
         <tbody>
@@ -36,6 +37,11 @@ export default function InventoryTable({ batches }) {
               </td>
               <td>
                 <StatusBadge status={b.status} />
+              </td>
+              <td>
+                <button className="btn btn-small" onClick={() => onEdit(b)}>
+                  Edit
+                </button>
               </td>
             </tr>
           ))}

@@ -2,12 +2,16 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import Navbar from "../components/Navbar.jsx";
 import InventoryTable from "../components/InventoryTable.jsx";
+import Modal from "../components/Modal.jsx";
+import StockBatchEditForm from "../components/StockBatchEditForm.jsx";
 import { useApi, useDebounced } from "../hooks.js";
 
 export default function Inventory() {
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("");
   const [status, setStatus] = useState("");
+  const [editingBatch, setEditingBatch] = useState(null);
+  const [message, setMessage] = useState("");
   const debouncedSearch = useDebounced(search);
 
   const params = new URLSearchParams();
@@ -16,8 +20,14 @@ export default function Inventory() {
   if (status) params.set("status", status);
   const query = params.toString();
 
-  const { data: batches, loading, error } = useApi(`/batches/${query ? `?${query}` : ""}`);
+  const { data: batches, loading, error, reload } = useApi(`/batches/${query ? `?${query}` : ""}`);
   const { data: categories } = useApi("/categories/");
+
+  const onBatchSaved = (saved) => {
+    setEditingBatch(null);
+    setMessage(`${saved.product_name} (${saved.batch_number}) updated.`);
+    reload();
+  };
 
   return (
     <>
@@ -27,6 +37,7 @@ export default function Inventory() {
         </Link>
       </Navbar>
 
+      {message && <div className="alert alert-success">{message}</div>}
       <div className="card filters">
         <input type="search" placeholder="Search product or batch number..." value={search} onChange={(e) => setSearch(e.target.value)} />
         <select value={category} onChange={(e) => setCategory(e.target.value)}>
@@ -48,9 +59,19 @@ export default function Inventory() {
 
       {error && <div className="alert alert-error">{error}</div>}
       <section className="card">
-        {loading && !batches ? <p className="muted">Loading...</p> : <InventoryTable batches={batches || []} />}
+        {loading && !batches ? <p className="muted">Loading...</p> : <InventoryTable batches={batches || []} onEdit={setEditingBatch} />}
         {batches && <p className="muted small">{batches.length} batch{batches.length === 1 ? "" : "es"} shown</p>}
       </section>
+
+      {editingBatch && (
+        <Modal title="Edit stock batch" onClose={() => setEditingBatch(null)}>
+          <StockBatchEditForm
+            batch={editingBatch}
+            onSaved={onBatchSaved}
+            onCancel={() => setEditingBatch(null)}
+          />
+        </Modal>
+      )}
     </>
   );
 }

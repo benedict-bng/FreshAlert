@@ -123,6 +123,30 @@ class MpesaPaymentTests(TestCase):
         self.assertFalse(payment.stock_deducted)
         self.assertIn("could not be fulfilled", payment.result_description)
 
+    def test_batch_can_be_edited_and_expiry_cannot_precede_received_date(self):
+        response = self.client.patch(
+            f"/api/batches/{self.batch.id}/",
+            {
+                "cost_per_unit": "55.00",
+                "selling_price": "75.00",
+                "expiry_date": "2026-12-25",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.batch.refresh_from_db()
+        self.assertEqual(self.batch.cost_per_unit, Decimal("55.00"))
+        self.assertEqual(self.batch.selling_price, Decimal("75.00"))
+        self.assertEqual(str(self.batch.expiry_date), "2026-12-25")
+
+        invalid_response = self.client.patch(
+            f"/api/batches/{self.batch.id}/",
+            {"expiry_date": "2026-11-30"},
+            format="json",
+        )
+        self.assertEqual(invalid_response.status_code, 400)
+
     @patch("inventory.views.initiate_stk_push")
     def test_initiate_creates_pending_payment_and_returns_ids(self, initiate):
         initiate.return_value = {
