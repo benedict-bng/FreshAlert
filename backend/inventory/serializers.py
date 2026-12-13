@@ -151,8 +151,8 @@ class MpesaPaymentInitiateSerializer(serializers.Serializer):
 
 
 class MpesaPaymentSerializer(serializers.ModelSerializer):
-    product_name = serializers.CharField(source="product.name", read_only=True)
-    batch_number = serializers.CharField(source="stock_batch.batch_number", read_only=True)
+    product_name = serializers.CharField(source="product.name", read_only=True, allow_null=True)
+    batch_number = serializers.CharField(source="stock_batch.batch_number", read_only=True, allow_null=True)
 
     class Meta:
         model = MpesaPayment

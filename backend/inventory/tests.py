@@ -69,6 +69,60 @@ class MpesaPaymentTests(TestCase):
             }
         }
 
+    def test_deleting_category_removes_products_and_stock_but_keeps_payment_history(self):
+        payment = MpesaPayment.objects.create(
+            stock_batch=self.batch,
+            product=self.batch.product,
+            customer_phone="254712345678",
+            quantity=1,
+            unit_price=Decimal("70.00"),
+            total_amount=Decimal("70.00"),
+        )
+
+        response = self.client.delete(f"/api/categories/{self.batch.product.category_id}/")
+
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(Category.objects.exists())
+        self.assertFalse(Product.objects.exists())
+        self.assertFalse(StockBatch.objects.exists())
+        self.assertFalse(StockAction.objects.exists())
+        payment.refresh_from_db()
+        self.assertIsNone(payment.product)
+        self.assertIsNone(payment.stock_batch)
+        payment_response = self.client.get(f"/api/payments/{payment.id}/")
+        self.assertEqual(payment_response.status_code, 200)
+        self.assertIsNone(payment_response.data["product_name"])
+        self.assertIsNone(payment_response.data["batch_number"])
+
+    def test_successful_callback_is_recorded_if_stock_was_deleted(self):
+        payment = MpesaPayment.objects.create(
+            stock_batch=self.batch,
+            product=self.batch.product,
+            customer_phone="254712345678",
+            quantity=1,
+            unit_price=Decimal("70.00"),
+            total_amount=Decimal("70.00"),
+            merchant_request_id="merchant-deleted-stock",
+            checkout_request_id="checkout-deleted-stock",
+        )
+        self.client.delete(f"/api/categories/{self.batch.product.category_id}/")
+
+        response = self.client.post(
+            "/api/payments/callback/",
+            self.callback_payload(
+                "checkout-deleted-stock",
+                "merchant-deleted-stock",
+                receipt="RECEIPT-DELETED-STOCK",
+            ),
+            format="json",
+        )
+
+        payment.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payment.status, MpesaPayment.SUCCESSFUL)
+        self.assertFalse(payment.stock_deducted)
+        self.assertIn("could not be fulfilled", payment.result_description)
+
     @patch("inventory.views.initiate_stk_push")
     def test_initiate_creates_pending_payment_and_returns_ids(self, initiate):
         initiate.return_value = {

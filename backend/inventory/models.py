@@ -40,7 +40,7 @@ class Product(models.Model):
     """What the shop sells. Expiry dates do NOT live here; they live on batches."""
 
     name = models.CharField(max_length=150, unique=True)
-    category = models.ForeignKey(Category, on_delete=models.PROTECT, related_name="products")
+    category = models.ForeignKey(Category, on_delete=models.CASCADE, related_name="products")
     sku = models.CharField(max_length=50, blank=True)
 
     class Meta:
@@ -138,12 +138,16 @@ class MpesaPayment(models.Model):
 
     stock_batch = models.ForeignKey(
         StockBatch,
-        on_delete=models.PROTECT,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         related_name="mpesa_payments",
     )
     product = models.ForeignKey(
         Product,
-        on_delete=models.PROTECT,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         related_name="mpesa_payments",
     )
     customer_phone = models.CharField(max_length=15)

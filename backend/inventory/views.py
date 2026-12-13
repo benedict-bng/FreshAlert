@@ -4,7 +4,7 @@ from decimal import Decimal, InvalidOperation
 
 from django.contrib.auth import authenticate
 from django.db import transaction
-from django.db.models import ProtectedError, Q
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework import status as http
 from rest_framework import viewsets
@@ -71,15 +71,6 @@ def me(request):
 class CategoryViewSet(viewsets.ModelViewSet):
     queryset = Category.objects.all()
     serializer_class = CategorySerializer
-
-    def destroy(self, request, *args, **kwargs):
-        try:
-            return super().destroy(request, *args, **kwargs)
-        except ProtectedError:
-            return Response(
-                {"detail": "This category still has products, so it cannot be deleted."},
-                status=http.HTTP_400_BAD_REQUEST,
-            )
 
 
 class ProductViewSet(viewsets.ModelViewSet):
@@ -493,15 +484,36 @@ def mpesa_callback(request):
                     status=http.HTTP_200_OK,
                 )
 
-            batch = StockBatch.objects.select_for_update().select_related("product").get(
-                pk=payment.stock_batch_id
-            )
-
             if payment.stock_deducted:
                 return Response(
                     {"ResultCode": 0, "ResultDesc": "Callback already processed."},
                     status=http.HTTP_200_OK,
                 )
+            if not payment.stock_batch_id:
+                payment.status = MpesaPayment.SUCCESSFUL
+                payment.result_description = (
+                    "Payment succeeded after the related stock was deleted; the sale could not be fulfilled."
+                )
+                payment.save(
+                    update_fields=[
+                        "merchant_request_id",
+                        "checkout_request_id",
+                        "mpesa_receipt_number",
+                        "result_code",
+                        "result_description",
+                        "transaction_date",
+                        "status",
+                        "updated_at",
+                    ]
+                )
+                return Response(
+                    {"ResultCode": 0, "ResultDesc": "Payment recorded; stock unavailable."},
+                    status=http.HTTP_200_OK,
+                )
+
+            batch = StockBatch.objects.select_for_update().select_related("product").get(
+                pk=payment.stock_batch_id
+            )
             if payment.quantity > batch.quantity_remaining:
                 payment.status = MpesaPayment.FAILED
                 payment.result_description = (

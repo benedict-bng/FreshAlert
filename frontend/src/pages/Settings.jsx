@@ -56,7 +56,11 @@ export default function Settings() {
   };
 
   const removeCategory = async (c) => {
-    if (!window.confirm(`Delete category "${c.name}"?`)) return;
+    const productCount = c.product_count || 0;
+    const impact = productCount
+      ? ` This will also permanently delete ${productCount} product${productCount === 1 ? "" : "s"}, their stock and action history. M-Pesa payment records will be kept.`
+      : "";
+    if (!window.confirm(`Delete category "${c.name}"?${impact}`)) return;
     try {
       await api.delete(`/categories/${c.id}/`);
       categories.reload();
